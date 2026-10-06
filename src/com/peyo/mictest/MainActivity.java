@@ -3,13 +3,14 @@ package com.peyo.mictest;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
 import android.media.AudioDeviceInfo;
-import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioRecord;
-import android.media.AudioTrack;
-import android.media.MediaRecorder;
+import android.media.MediaRecorder.AudioSource;
 import android.os.Bundle;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.Log;
 import android.view.View;
 import android.widget.TextView;
@@ -21,6 +22,7 @@ public class MainActivity extends Activity {
     private static final String TAG = "MicTest";
     private TextView textView;
     private ArrayList<String> dumpLines;
+    private SpeechRecognizer mSpeechRecognizer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -29,8 +31,7 @@ public class MainActivity extends Activity {
         requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 0);
 
         textView = findViewById(R.id.dump);
-        dumpLines = new ArrayList<>(Arrays.asList("1","2","3","4","5","6","7","8","9","0",
-                "1","2","3","4","5","6","7","8","9","0"));
+        dumpLines = new ArrayList<>(Arrays.asList("0"));
     }
 
     private void addDump(String newLine) {
@@ -62,16 +63,20 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         mEchoing = false;
+        if (mSpeechRecognizer != null) {
+            mSpeechRecognizer.cancel();
+        }
     }
 
-    private static final int SAMPLE_RATE = 16000;
-    private static final int ENCODING = AudioFormat.ENCODING_PCM_16BIT;
-    private static final int CHANNEL_IN = AudioFormat.CHANNEL_IN_STEREO;
-    private static final int CHANNEL_OUT = AudioFormat.CHANNEL_OUT_STEREO;
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (mSpeechRecognizer != null) {
+            mSpeechRecognizer.destroy();
+            mSpeechRecognizer = null;
+        }
+    }
 
-    AudioRecord mRecorder;
-    AudioTrack mTrack;
-    byte mBuffer[];
     boolean mEchoing;
 
     @SuppressLint("MissingPermission")
@@ -83,57 +88,85 @@ public class MainActivity extends Activity {
         Log.i(TAG, "number of input devices : " + devices.length);
         Log.i(TAG, "isMicrophoneMute() ? " + manager.isMicrophoneMute());
 
-        if (mEchoing) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Log.e(TAG, "Speech recognition is not available");
+            addDump("Recognition not available");
+            return;
+        }
 
-        mEchoing = true;
+        if (mSpeechRecognizer != null) {
+            mSpeechRecognizer.destroy();
+        }
 
-        int bufSize = getBufferSize();
-
-        mBuffer = new byte[bufSize];
-
-        mRecorder = new AudioRecord(MediaRecorder.AudioSource.DEFAULT, SAMPLE_RATE,
-                CHANNEL_IN, ENCODING, mBuffer.length);
-
-        mTrack = new AudioTrack(AudioManager.STREAM_MUSIC, SAMPLE_RATE,
-                CHANNEL_OUT, ENCODING, mBuffer.length, AudioTrack.MODE_STREAM);
-
-        new Thread(new Runnable() {
+        mSpeechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        mSpeechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override
-            public void run() {
-                int count = 0;
-                mTrack.play();
-                mRecorder.startRecording();
-                while (mEchoing) {
-                    mRecorder.read(mBuffer, 0, mBuffer.length);
-                    mTrack.write(mBuffer, 0, mBuffer.length);
-                    if (((++count) % 10)==0) {
-                        addDump(Byte.toString(mBuffer[0]));
+            public void onReadyForSpeech(Bundle params) {
+                Log.i(TAG, "onReadyForSpeech");
+            }
+
+            @Override
+            public void onBeginningOfSpeech() {
+                Log.i(TAG, "onBeginningOfSpeech");
+            }
+
+            @Override
+            public void onRmsChanged(float rmsdB) {
+            }
+
+            @Override
+            public void onBufferReceived(byte[] buffer) {
+            }
+
+            @Override
+            public void onEndOfSpeech() {
+                Log.i(TAG, "onEndOfSpeech");
+            }
+
+            @Override
+            public void onError(int error) {
+                Log.e(TAG, "onError: " + error);
+            }
+
+            @Override
+            public void onResults(Bundle results) {
+                Log.i(TAG, "onResults");
+                ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (matches != null) {
+                    for (String match : matches) {
+                        Log.i(TAG, "recognized: " + match);
+                    }
+                    if (!matches.isEmpty()) {
+                        addDump(matches.get(0));
                     }
                 }
-                mRecorder.stop();
-                mTrack.stop();
             }
-        }).start();
+
+            @Override
+            public void onPartialResults(Bundle partialResults) {
+                Log.i(TAG, "onPartialResults");
+            }
+
+            @Override
+            public void onEvent(int eventType, Bundle params) {
+                Log.i(TAG, "onEvent: " + eventType);
+            }
+        });
+
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, AudioSource.MIC);
+        mSpeechRecognizer.startListening(intent);
     }
 
 
     public void onStopClicked(View v) {
         Log.i(TAG, "onStopClicked()");
         mEchoing = false;
+        if (mSpeechRecognizer != null) {
+            mSpeechRecognizer.stopListening();
+        }
     }
-
-    private int getBufferSize() {
-        int outSize = AudioTrack.getMinBufferSize(SAMPLE_RATE, CHANNEL_OUT, ENCODING);
-        outSize = Integer.highestOneBit(outSize) * 2;
-
-        int inSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_IN, ENCODING);
-        inSize = Integer.highestOneBit(inSize) * 2;
-
-        int bufSize = (outSize > inSize) ? outSize : inSize;
-
-        Log.i(TAG, "bufferSize " + bufSize);
-        return bufSize;
-    }
-
 
 }
